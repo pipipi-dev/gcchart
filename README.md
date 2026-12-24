@@ -53,7 +53,7 @@
 npx gcchart
 ```
 
-That's it. The CLI prompts for your GitHub username + token, then renders every variant locally with copy-pasteable Markdown - perfect for your README or SNS sharing.
+That's it. The CLI walks you through creating read-only GitHub tokens (or takes a classic one), then renders every variant locally with copy-pasteable Markdown - perfect for your README or SNS sharing.
 
 For continuous profile updates, see the [GitHub Action](#-github-action) below.
 
@@ -67,7 +67,7 @@ npx gcchart
 
 The CLI will:
 
-1. Prompt for **GitHub username** + **token** (token input is hidden)
+1. Ask which kind of token to use (see [Token](#token)), then walk you through it. Token input is always hidden.
 2. Fetch your contributions and render every variant
 3. Open `contribution-chart/index.html` for previewing + copy-pasteable Markdown
 4. Offer to share one variant on X (Twitter)
@@ -91,7 +91,23 @@ Pass `--no-share` to skip.
 
 ### Token
 
-Get a [classic PAT](https://github.com/settings/tokens) from your GitHub settings.
+With no `GITHUB_TOKEN` set, the CLI asks which kind of token to use.
+
+#### Read-only fine-grained tokens (recommended)
+
+A fine-grained token can only read, and it covers a single owner: your account, or one organization. The CLI asks for one token per owner:
+
+1. It asks whether to save the tokens in your OS keychain (macOS Keychain, or libsecret on Linux). If you say no, the tokens last 1 day and are never saved. If you say yes, it asks how many days they should last (default 30).
+2. It opens GitHub's new-token page in your browser, already filled in as read-only, and also prints the link. You choose **All repositories**, click **Generate token**, and paste the token back (hidden). gcchart never creates tokens itself.
+3. It asks for an organization name. Type one to repeat step 2 for that organization, or press Enter to finish.
+
+What gets counted: public activity everywhere, plus private repos owned by you or by organizations you added. Private repos owned by other people can't be counted with fine-grained tokens. For those, use a classic token, but note that private access on a classic token needs the `repo` scope, which grants full read/write.
+
+If an organization requires admin approval for fine-grained tokens, the CLI warns when a token can't see any of that organization's private repos yet. Check the token's status at <https://github.com/settings/personal-access-tokens>. Saved tokens are checked on every run. The CLI warns when one expires within 7 days, and replaces any that stopped working.
+
+#### Classic token
+
+Get a [classic PAT](https://github.com/settings/tokens) from your GitHub settings, and pass it as `GITHUB_TOKEN` or paste it at the prompt.
 
 | Scope | What you get |
 |---|---|

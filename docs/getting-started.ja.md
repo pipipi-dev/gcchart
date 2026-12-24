@@ -101,6 +101,8 @@ Action の入力パラメータ（[README の入力パラメータ表](../README
 
 **private リポジトリの Commits / PRs / Issues も含めたい** 場合は、`repo` スコープを持つ Personal Access Token (PAT) が必要です。
 
+> 💡 現在 Action が対応しているのはこの classic トークンだけです。`repo` スコープの読み書き権限を与えたくない場合は、CLI（`npx gcchart`）なら読み取り専用の fine-grained トークンで、自分や所属 organization が所有する private リポジトリを集計できます。README の [トークン](../README.ja.md#トークン) を参照してください。
+
 ### 3a. PAT を作成
 
 1. <https://github.com/settings/tokens> を開く
