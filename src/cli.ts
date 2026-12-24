@@ -265,7 +265,7 @@ async function main() {
   }
 
   const { token, user } = fineGrained
-    ? { token: fineGrained.tokens[0].token, user: fineGrained.login }
+    ? { token: fineGrained.tokens.find((t) => t.owner.kind === "self")!.token, user: fineGrained.login }
     : await resolveCredentials({ token: envToken, user: userHint });
 
   p.log.step(`Fetching contributions for @${user}…`);

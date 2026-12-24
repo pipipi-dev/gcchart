@@ -222,7 +222,10 @@ async function reviveSaved(saved: SavedToken[], login: string): Promise<OwnerTok
   for (const s of saved) {
     const owner: Owner = { kind: s.kind, name: s.owner };
     if (!s.token) {
-      p.log.warn(`The saved token for ${ownerLabel(owner)} couldn't be read from ${keychainName()}. You'll make a new one.`);
+      p.log.warn(
+        `The saved token for ${ownerLabel(owner)} couldn't be read from ${keychainName()}, so this run can't use it.` +
+          (owner.kind === "org" ? ` It stays saved unless you add ${owner.name} again to replace it.` : ""),
+      );
       continue;
     }
     const check = await inspectToken(s.token);
@@ -278,8 +281,21 @@ export async function runFineGrainedSetup(userHint: string | undefined): Promise
     "Read-only tokens",
   );
 
-  const backend = keychainBackend();
-  const saved = backend ? await loadSavedTokens() : null;
+  let backend = keychainBackend();
+  let saved: Awaited<ReturnType<typeof loadSavedTokens>> = null;
+  if (backend) {
+    try {
+      saved = await loadSavedTokens();
+    } catch (e) {
+      // Not the same as "nothing saved": don't offer to save, so nothing
+      // already stored can be replaced or deleted this run.
+      p.log.warn(
+        `Couldn't read saved tokens: ${e instanceof Error ? e.message : e}\n` +
+          "Continuing without them. Nothing saved will be changed this run.",
+      );
+      backend = null;
+    }
+  }
 
   if (saved && saved.tokens.length > 0 && (!userHint || saved.login.toLowerCase() === userHint.toLowerCase())) {
     const owners = saved.tokens.map((t) => (t.kind === "self" ? `@${saved.login}` : t.owner)).join(", ");
@@ -316,7 +332,11 @@ export async function runFineGrainedSetup(userHint: string | undefined): Promise
         if (self) tokens.unshift(self);
       }
       if (choice === "add" || lostOrg) await askOrgs(tokens, days, saved.login);
-      await persist(saved.login, tokens);
+      // Keep unreadable org entries the user didn't replace.
+      const keep = saved.tokens.filter(
+        (s) => !s.token && s.kind === "org" && !tokens.some((t) => t.owner.name.toLowerCase() === s.owner.toLowerCase()),
+      );
+      await persist(saved.login, tokens, keep);
       return { login: saved.login, tokens };
     }
   }
@@ -361,17 +381,21 @@ async function askDays(): Promise<number> {
   return Number(answer.trim());
 }
 
-async function persist(login: string, tokens: OwnerToken[]): Promise<void> {
+/** `keep`: saved entries whose stored item should stay as it is. */
+async function persist(login: string, tokens: OwnerToken[], keep: SavedToken[] = []): Promise<void> {
   try {
     const leftover = await saveTokens({
       version: 1,
       login,
-      tokens: tokens.map((t) => ({
-        kind: t.owner.kind,
-        owner: t.owner.name,
-        token: t.token,
-        expiresAt: t.expiresAt?.toISOString() ?? null,
-      })),
+      tokens: [
+        ...tokens.map((t) => ({
+          kind: t.owner.kind,
+          owner: t.owner.name,
+          token: t.token,
+          expiresAt: t.expiresAt?.toISOString() ?? null,
+        })),
+        ...keep,
+      ],
     });
     p.log.success(`Saved ${tokens.length} token${tokens.length === 1 ? "" : "s"} in ${keychainName()}.`);
     if (leftover.length) {
