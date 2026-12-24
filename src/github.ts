@@ -1,6 +1,9 @@
 import { graphql } from "@octokit/graphql";
 import type { DailyPoint, ContribSeries } from "./types.js";
 
+interface GqlRepo {
+  repository: { isPrivate: boolean };
+}
 interface GqlCommitNode {
   occurredAt: string;
   commitCount: number;
@@ -9,10 +12,10 @@ interface GqlEventNode {
   occurredAt: string;
 }
 interface GqlContributionsCollection {
-  commitContributionsByRepository: { contributions: { nodes: GqlCommitNode[] } }[];
-  pullRequestContributionsByRepository: { contributions: { nodes: GqlEventNode[] } }[];
-  issueContributionsByRepository: { contributions: { nodes: GqlEventNode[] } }[];
-  pullRequestReviewContributionsByRepository: { contributions: { nodes: GqlEventNode[] } }[];
+  commitContributionsByRepository: ({ contributions: { nodes: GqlCommitNode[] } } & GqlRepo)[];
+  pullRequestContributionsByRepository: ({ contributions: { nodes: GqlEventNode[] } } & GqlRepo)[];
+  issueContributionsByRepository: ({ contributions: { nodes: GqlEventNode[] } } & GqlRepo)[];
+  pullRequestReviewContributionsByRepository: ({ contributions: { nodes: GqlEventNode[] } } & GqlRepo)[];
   contributionCalendar: {
     weeks: { contributionDays: { date: string; contributionCount: number }[] }[];
   };
@@ -34,21 +37,25 @@ const QUERY_CONTRIBUTIONS = /* GraphQL */ `
           contributions(first: 100) {
             nodes { occurredAt commitCount }
           }
+          repository { isPrivate }
         }
         pullRequestContributionsByRepository(maxRepositories: 100) {
           contributions(first: 100) {
             nodes { occurredAt }
           }
+          repository { isPrivate }
         }
         issueContributionsByRepository(maxRepositories: 100) {
           contributions(first: 100) {
             nodes { occurredAt }
           }
+          repository { isPrivate }
         }
         pullRequestReviewContributionsByRepository(maxRepositories: 100) {
           contributions(first: 100) {
             nodes { occurredAt }
           }
+          repository { isPrivate }
         }
         contributionCalendar {
           weeks {
@@ -74,6 +81,12 @@ export async function fetchUserCreatedAt(user: string, token: string): Promise<s
   return data.user.createdAt.slice(0, 10);
 }
 
+export interface FetchOptions {
+  /** Skip private repos. Used when private repos are counted separately
+   *  (see search.ts), so that they are never counted twice. */
+  publicReposOnly?: boolean;
+}
+
 /**
  * Fetches contributions for [from, to] inclusive (both YYYY-MM-DD).
  * Each `contributions(first: 100)` connection caps at 100 nodes per
@@ -87,6 +100,7 @@ export async function fetchContributions(
   token: string,
   from: string,
   to: string,
+  opts: FetchOptions = {},
 ): Promise<ContribSeries> {
   const dailyMap = new Map<string, DailyPoint>();
   const init = (date: string): DailyPoint => {
@@ -112,10 +126,12 @@ export async function fetchContributions(
       { user, from: fromIso, to: toIso },
     );
     const cc = data.user.contributionsCollection;
-    accumulateCommits(dailyMap, cc.commitContributionsByRepository);
-    accumulateEvents(dailyMap, cc.pullRequestContributionsByRepository, "pr");
-    accumulateEvents(dailyMap, cc.issueContributionsByRepository, "issue");
-    accumulateEvents(dailyMap, cc.pullRequestReviewContributionsByRepository, "review");
+    const keep = <T extends GqlRepo>(list: T[]) =>
+      opts.publicReposOnly ? list.filter((r) => !r.repository.isPrivate) : list;
+    accumulateCommits(dailyMap, keep(cc.commitContributionsByRepository));
+    accumulateEvents(dailyMap, keep(cc.pullRequestContributionsByRepository), "pr");
+    accumulateEvents(dailyMap, keep(cc.issueContributionsByRepository), "issue");
+    accumulateEvents(dailyMap, keep(cc.pullRequestReviewContributionsByRepository), "review");
     accumulateCalendar(dailyMap, cc.contributionCalendar);
   }
 
@@ -126,7 +142,7 @@ export async function fetchContributions(
 /** Commits carry an explicit per-day count (a single node aggregates a day for one repo). */
 function accumulateCommits(
   map: Map<string, DailyPoint>,
-  byRepo: { contributions: { nodes: GqlCommitNode[] } }[],
+  byRepo: ({ contributions: { nodes: GqlCommitNode[] } } & GqlRepo)[],
 ) {
   for (const repo of byRepo) {
     for (const node of repo.contributions.nodes) {
@@ -158,7 +174,7 @@ function accumulateCalendar(
 /** PR / issue / review events are 1-per-node (each node = one created PR/issue/review). */
 function accumulateEvents(
   map: Map<string, DailyPoint>,
-  byRepo: { contributions: { nodes: GqlEventNode[] } }[],
+  byRepo: ({ contributions: { nodes: GqlEventNode[] } } & GqlRepo)[],
   field: "pr" | "issue" | "review",
 ) {
   for (const repo of byRepo) {
@@ -198,4 +214,29 @@ function splitWindows(from: string, to: string): [string, string][] {
     cursor.setUTCDate(cursor.getUTCDate() + 1);
   }
   return out;
+}
+
+/**
+ * Adds per-day private counts (from search.ts) to a series fetched with
+ * `publicReposOnly`. Each source covers different repos, so adding is safe.
+ * `total` stays GitHub's calendar count unless the merged sum is higher.
+ */
+export function addPrivateCounts(
+  series: ContribSeries,
+  extra: Map<string, { commit: number; pr: number; issue: number; review: number }>[],
+): ContribSeries {
+  const daily = series.daily.map((d) => {
+    const p = { ...d };
+    for (const counts of extra) {
+      const c = counts.get(d.date);
+      if (!c) continue;
+      p.commit += c.commit;
+      p.pr += c.pr;
+      p.issue += c.issue;
+      p.review += c.review;
+    }
+    p.total = Math.max(p.total, p.commit + p.pr + p.issue + p.review);
+    return p;
+  });
+  return { ...series, daily };
 }

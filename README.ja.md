@@ -53,7 +53,7 @@
 npx gcchart
 ```
 
-これだけ。CLI が GitHub ユーザー名とトークンを対話で聞いて、全バリエーションをローカルでレンダリング - README にも SNS シェアにもそのまま使える Markdown スニペット付き。
+これだけ。CLI が読み取り専用の GitHub トークン作成を案内して（classic トークンも可）、全バリエーションをローカルでレンダリング - README にも SNS シェアにもそのまま使える Markdown スニペット付き。
 
 プロフィール継続更新は [GitHub Action](#-github-action) を参照。
 
@@ -67,7 +67,7 @@ npx gcchart
 
 CLI の流れ：
 
-1. **GitHub ユーザー名** と **トークン** を対話で取得（トークン入力は非表示）
+1. 使うトークンの種類を選んで作成・入力（[トークン](#トークン) 参照。トークン入力は常に非表示）
 2. contribution データを取得して全バリエーションをレンダリング
 3. `contribution-chart/index.html` をブラウザで開けばプレビュー＋ Markdown コピー可能
 4. X (Twitter) シェアの対話プロンプト
@@ -91,7 +91,23 @@ npx gcchart -t ghp_xxx -u your-username -o ./my-charts
 
 ### トークン
 
-[GitHub の Personal access tokens 設定](https://github.com/settings/tokens) で classic な PAT を作成。
+`GITHUB_TOKEN` を設定していない場合、CLI は使うトークンの種類を聞きます。
+
+#### 読み取り専用の fine-grained トークン（推奨）
+
+fine-grained トークン 1 つが対象にできるのは 1 つのオーナー（自分のアカウント、または 1 つの organization）だけです。gcchart は GitHub のトークン作成ページに読み取り専用の権限を入力済みにします。生成する前に権限を確認してください。CLI はオーナーごとにトークンを 1 つずつ求めます：
+
+1. トークンを OS のキーチェーン（macOS キーチェーン、Linux は libsecret）に保存するかを聞きます。保存しない場合、トークンの有効期限は 1 日で、どこにも保存されません。保存する場合は有効日数を聞きます（デフォルト 30 日）。
+2. 読み取り専用の設定が入力済みの GitHub トークン作成ページをブラウザで開き、リンクも表示します。**All repositories** を選んで **Generate token** をクリックし、トークンを貼り付けます（非表示）。gcchart 自身がトークンを作ることはありません。
+3. organization 名を聞きます。名前を入力するとその organization について手順 2 を繰り返します。Enter で終了します。
+
+集計される範囲：あらゆる public な活動に加えて、自分または追加した organization が所有する private リポジトリ。他人が所有する private リポジトリは fine-grained トークンでは集計できません。それも含めたい場合は classic トークンを使ってください。ただし classic トークンで private にアクセスするには `repo` スコープが必要で、これは読み書きすべての権限を与えます。
+
+organization が fine-grained トークンに管理者の承認を求めている場合、トークンがその organization の private リポジトリをまだ 1 つも読めなければ CLI が警告します。トークンの状態は <https://github.com/settings/personal-access-tokens> で確認できます。保存したトークンは毎回確認され、7 日以内に期限が切れるものは警告し、使えなくなったものは作り直しを案内します。
+
+#### classic トークン
+
+[GitHub の Personal access tokens 設定](https://github.com/settings/tokens) で classic な PAT を作成し、`GITHUB_TOKEN` に設定するかプロンプトに貼り付けます。
 
 | スコープ | 取得できる contribution |
 |---|---|

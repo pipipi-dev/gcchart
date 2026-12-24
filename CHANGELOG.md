@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- The CLI can now count private contributions with read-only fine-grained
+  tokens instead of a classic token with the `repo` scope. With no
+  `GITHUB_TOKEN` set, it asks which kind of token to use. For fine-grained
+  tokens, it opens a pre-filled read-only "new token" page for your account,
+  then for each organization you name. You create each token yourself and
+  paste it (hidden). Tokens last 1 day, unless you choose to save them in the
+  OS keychain (macOS Keychain, or libsecret on Linux) for as many days as you
+  pick (default 30). The CLI checks each token, shows when it expires, and
+  warns when an organization token can't see any private repos, which usually
+  means the token is waiting for admin approval or the organization blocks
+  fine-grained tokens. Private repos are counted through the search API,
+  because GitHub's contributions API ignores fine-grained access to them.
+  Private repos owned by other people still need a classic token.
+  `GITHUB_TOKEN` and the Action work as before.
+
 ## [1.1.0] - 2026-05-11
 
 ### Added

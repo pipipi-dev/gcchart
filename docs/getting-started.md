@@ -101,6 +101,8 @@ Parameters with a default (everything except none-required ones) can be omitted 
 
 If you want Commits/PRs/Issues from **private repositories** to also count, you need a Personal Access Token (PAT) with `repo` scope.
 
+> 💡 The Action supports only this classic token for now. If you'd rather not grant the `repo` scope's full read/write access, the CLI (`npx gcchart`) can count private repos you or your organizations own with read-only fine-grained tokens. See [Token](../README.md#token) in the README.
+
 ### 3a. Create the PAT
 
 1. Go to <https://github.com/settings/tokens>
