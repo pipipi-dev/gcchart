@@ -124,21 +124,43 @@ export async function loadSavedTokens(): Promise<SavedTokens | null> {
   return { version: 1, login: index.login, tokens };
 }
 
-/** Saves the tokens, replacing any saved before. Throws on failure. */
-export async function saveTokens(data: SavedTokens): Promise<void> {
+/**
+ * Saves the tokens, replacing any saved before. Throws if the new set wasn't
+ * saved. Returns the names of old items it couldn't remove afterwards.
+ */
+export async function saveTokens(data: SavedTokens): Promise<string[]> {
   const backend = keychainBackend();
   if (!backend) throw new Error("No supported keychain on this system.");
   for (const t of data.tokens) {
     if (!SAFE.test(t.token)) throw new Error("That token has unexpected characters.");
   }
-  await forgetSavedTokens();
-  for (const t of data.tokens) await writeItem(backend, tokenAccount(t), t.token);
+  // Write the new set first and switch the index over last, so a failure
+  // part-way never loses the previous set. On failure, remove the items this
+  // call created, so no token is left behind without an index entry.
+  const previous = new Set((await readIndex(backend))?.tokens.map(tokenAccount) ?? []);
+  const written: string[] = [];
   const index: Index = {
     version: 1,
     login: data.login,
     tokens: data.tokens.map(({ kind, owner, expiresAt }) => ({ kind, owner, expiresAt })),
   };
-  await writeItem(backend, ACCOUNT, Buffer.from(JSON.stringify(index), "utf8").toString("base64"));
+  try {
+    for (const t of data.tokens) {
+      await writeItem(backend, tokenAccount(t), t.token);
+      written.push(tokenAccount(t));
+    }
+    await writeItem(backend, ACCOUNT, Buffer.from(JSON.stringify(index), "utf8").toString("base64"));
+  } catch (e) {
+    for (const account of written) {
+      if (!previous.has(account)) await deleteItem(backend, account).catch(() => {});
+    }
+    throw e;
+  }
+  // Remove tokens the new index no longer lists.
+  const stale = [...previous].filter((a) => !written.includes(a));
+  const failed: string[] = [];
+  for (const account of stale) await deleteItem(backend, account).catch(() => failed.push(account));
+  return failed;
 }
 
 export async function forgetSavedTokens(): Promise<void> {

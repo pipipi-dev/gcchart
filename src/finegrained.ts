@@ -363,7 +363,7 @@ async function askDays(): Promise<number> {
 
 async function persist(login: string, tokens: OwnerToken[]): Promise<void> {
   try {
-    await saveTokens({
+    const leftover = await saveTokens({
       version: 1,
       login,
       tokens: tokens.map((t) => ({
@@ -374,6 +374,9 @@ async function persist(login: string, tokens: OwnerToken[]): Promise<void> {
       })),
     });
     p.log.success(`Saved ${tokens.length} token${tokens.length === 1 ? "" : "s"} in ${keychainName()}.`);
+    if (leftover.length) {
+      p.log.warn(`Couldn't remove old token items from ${keychainName()}: ${leftover.join(", ")}. You can delete them there.`);
+    }
   } catch (e) {
     p.log.warn(`Couldn't save the tokens: ${e instanceof Error ? e.message : e}. They'll work for this run only.`);
   }
