@@ -82,9 +82,11 @@ async function writeItem(backend: Backend, account: string, value: string): Prom
   if ((await readItem(backend, account)) !== value) throw new Error("The keychain didn't keep the tokens.");
 }
 
+/** Deletes one item, then confirms it is gone. Throws if it remains. */
 async function deleteItem(backend: Backend, account: string): Promise<void> {
   if (backend === "macos") await run("security", ["delete-generic-password", "-s", SERVICE, "-a", account]);
   else await run("secret-tool", ["clear", "service", SERVICE, "account", account]);
+  if ((await readItem(backend, account)) !== null) throw new Error("The keychain refused to delete it.");
 }
 
 interface Index {
@@ -113,9 +115,11 @@ export async function loadSavedTokens(): Promise<SavedTokens | null> {
   const index = await readIndex(backend);
   if (!index) return null;
   const tokens: SavedToken[] = [];
+  // An entry whose item can't be read comes back with an empty token, so
+  // the caller can say so instead of silently dropping that owner.
   for (const t of index.tokens) {
     const token = await readItem(backend, tokenAccount(t)).catch(() => null);
-    if (token) tokens.push({ ...t, token });
+    tokens.push({ ...t, token: token ?? "" });
   }
   return { version: 1, login: index.login, tokens };
 }

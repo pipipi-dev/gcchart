@@ -180,6 +180,7 @@ async function fetchAllPrivate(setup: FineGrainedSetup, from: string, to: string
   for (const t of setup.tokens) {
     const label = t.owner.kind === "self" ? "your private repos" : `private repos in ${t.owner.name}`;
     const spin = p.spinner();
+    const warnings: string[] = [];
     spin.start(`Searching ${label}…`);
     try {
       const counts = await fetchPrivateContributions(
@@ -187,6 +188,7 @@ async function fetchAllPrivate(setup: FineGrainedSetup, from: string, to: string
           token: t.token,
           onProgress: (what) => spin.message(`Searching ${label}: ${what}…`),
           onWait: (secs) => spin.message(`Searching ${label}: GitHub's search rate limit, waiting ${secs}s…`),
+          onWarn: (msg) => warnings.push(msg),
         },
         setup.login,
         t.owner,
@@ -196,6 +198,7 @@ async function fetchAllPrivate(setup: FineGrainedSetup, from: string, to: string
       let n = 0;
       for (const c of counts.values()) n += c.commit + c.pr + c.issue + c.review;
       spin.stop(`Found ${n.toLocaleString("en-US")} contributions in ${label}.`);
+      for (const w of new Set(warnings)) p.log.warn(w);
       out.push(counts);
     } catch (e) {
       spin.error(`Couldn't search ${label}: ${e instanceof Error ? e.message : e}`);

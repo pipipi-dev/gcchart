@@ -95,7 +95,7 @@ With no `GITHUB_TOKEN` set, the CLI asks which kind of token to use.
 
 #### Read-only fine-grained tokens (recommended)
 
-A fine-grained token can only read, and it covers a single owner: your account, or one organization. The CLI asks for one token per owner:
+A fine-grained token covers a single owner: your account, or one organization. gcchart pre-fills read-only permissions on GitHub's new-token page; check them before you generate the token. The CLI asks for one token per owner:
 
 1. It asks whether to save the tokens in your OS keychain (macOS Keychain, or libsecret on Linux). If you say no, the tokens last 1 day and are never saved. If you say yes, it asks how many days they should last (default 30).
 2. It opens GitHub's new-token page in your browser, already filled in as read-only, and also prints the link. You choose **All repositories**, click **Generate token**, and paste the token back (hidden). gcchart never creates tokens itself.

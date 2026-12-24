@@ -21,7 +21,8 @@ export async function openUrl(url: string): Promise<boolean> {
     cmd = "cmd";
     // `cmd /c start "" "url"` - the empty "" is a window title, required when
     // the URL itself contains an unquoted argument.
-    args = ["/c", "start", "", url];
+    // Escape & so cmd.exe doesn't split the URL into separate commands.
+    args = ["/c", "start", "", url.replace(/&/g, "^&")];
   } else {
     cmd = "xdg-open";
     args = [url];

@@ -8,7 +8,8 @@
  * the same commit and PR counts as contributionsCollection.
  *
  * Every query is scoped to one owner (`org:x` or `user:me`) and to
- * `is:private`, so results never overlap the public data from
+ * `-is:public` (private and internal repos; GraphQL's `isPrivate` means the
+ * same), so results never overlap the public data from
  * contributionsCollection or another owner's search.
  */
 import type { ContribType } from "./types.js";
@@ -26,6 +27,8 @@ export interface SearchContext {
   onWait?: (seconds: number) => void;
   /** Called with a short description of what is being fetched. */
   onProgress?: (message: string) => void;
+  /** Called when results may be incomplete. Counts are still used. */
+  onWarn?: (message: string) => void;
 }
 
 const API = "https://api.github.com";
@@ -89,6 +92,7 @@ function utcDate(iso: string): string {
 
 interface SearchPage<T> {
   total_count: number;
+  incomplete_results: boolean;
   items: T[];
 }
 
@@ -103,11 +107,20 @@ async function searchAll<T>(
   from: string,
   to: string,
 ): Promise<T[]> {
+  // A search that hits GitHub's time limit still succeeds, with
+  // `incomplete_results` set. Retry a couple of times, then warn.
   const fetchPage = async (q: string, page: number): Promise<SearchPage<T>> => {
     const url = `${API}/search/${endpoint}?q=${encodeURIComponent(q)}&per_page=${PER_PAGE}&page=${page}`;
-    const res = await ghFetch(ctx, url);
-    if (!res.ok) throw new Error(`Search failed. ${await errorMessage(res)}`);
-    return (await res.json()) as SearchPage<T>;
+    let body: SearchPage<T> | null = null;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const res = await ghFetch(ctx, url);
+      if (!res.ok) throw new Error(`Search failed. ${await errorMessage(res)}`);
+      body = (await res.json()) as SearchPage<T>;
+      if (!body.incomplete_results) return body;
+      await sleep(2000);
+    }
+    ctx.onWarn?.(`GitHub's search timed out on part of ${from}..${to}, so some ${endpoint} there may be missing.`);
+    return body!;
   };
 
   const q = query(from, to);
@@ -117,6 +130,11 @@ async function searchAll<T>(
     const left = await searchAll<T>(ctx, endpoint, query, from, mid);
     const right = await searchAll<T>(ctx, endpoint, query, addDays(mid, 1), to);
     return [...left, ...right];
+  }
+  if (first.total_count > SEARCH_CAP) {
+    ctx.onWarn?.(
+      `More than ${SEARCH_CAP} ${endpoint} on ${from}; GitHub's search returns only ${SEARCH_CAP}, so that day is undercounted.`,
+    );
   }
   const items = [...first.items];
   const total = Math.min(first.total_count, SEARCH_CAP);
@@ -166,7 +184,7 @@ export async function fetchPrivateContributions(
   // GitHub uses when it counts commits as contributions.
   ctx.onProgress?.("commits");
   const commits = await searchAll<CommitItem>(
-    ctx, "commits", (f, t) => `author:${login} ${scope} is:private author-date:${f}..${t}`, from, to,
+    ctx, "commits", (f, t) => `author:${login} ${scope} -is:public author-date:${f}..${t}`, from, to,
   );
   const seenCommits = new Set<string>();
   for (const c of commits) {
@@ -179,7 +197,7 @@ export async function fetchPrivateContributions(
   for (const [type, kind] of [["pr", "pr"], ["issue", "issue"]] as const) {
     ctx.onProgress?.(type === "pr" ? "pull requests" : "issues");
     const items = await searchAll<IssueItem>(
-      ctx, "issues", (f, t) => `is:${kind} author:${login} ${scope} is:private created:${f}..${t}`, from, to,
+      ctx, "issues", (f, t) => `is:${kind} author:${login} ${scope} -is:public created:${f}..${t}`, from, to,
     );
     const seen = new Set<number>();
     for (const it of items) {
@@ -196,7 +214,7 @@ export async function fetchPrivateContributions(
   ctx.onProgress?.("reviews");
   const reviewed = await searchAll<IssueItem>(
     ctx, "issues",
-    (f, t) => `is:pr reviewed-by:${login} -author:${login} ${scope} is:private updated:${f}..${t}`,
+    (f, t) => `is:pr reviewed-by:${login} -author:${login} ${scope} -is:public updated:${f}..${t}`,
     from, to,
   );
   const ids = [...new Set(reviewed.map((r) => r.node_id))];
@@ -232,6 +250,9 @@ async function fetchReviewDates(ctx: SearchContext, login: string, ids: string[]
     errors?: { message: string }[];
   };
   if (!body.data) throw new Error(`Fetching review dates failed: ${body.errors?.[0]?.message ?? "no data"}`);
+  if (body.errors?.length) {
+    ctx.onWarn?.(`Some review dates couldn't be read (${body.errors[0].message}), so reviews may be undercounted.`);
+  }
   const dates: string[] = [];
   for (const node of body.data.nodes) {
     for (const r of node?.reviews?.nodes ?? []) if (r.submittedAt) dates.push(r.submittedAt);

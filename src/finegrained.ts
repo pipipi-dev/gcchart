@@ -66,28 +66,45 @@ interface TokenCheck {
   fineGrained: boolean;
 }
 
-/** Checks a token against GET /user. Returns a reason string on failure. */
-export async function inspectToken(token: string): Promise<TokenCheck | string> {
+interface TokenFailure {
+  /** True only when GitHub rejected the token itself (HTTP 401). Anything
+   *  else (network, 5xx, rate limit) says nothing about the token. */
+  rejected: boolean;
+  reason: string;
+}
+
+/** Parses `github-authentication-token-expiration`, e.g.
+ *  "2026-12-30 07:00:00 UTC" or "2026-12-30 07:00:00 +0100". */
+export function parseExpiry(header: string | null): Date | null {
+  if (!header) return null;
+  const iso = header
+    .trim()
+    .replace(/ UTC$/, "Z")
+    .replace(/ ([+-]\d{2}):?(\d{2})$/, "$1:$2")
+    .replace(" ", "T");
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+
+/** Checks a token against GET /user. */
+export async function inspectToken(token: string): Promise<TokenCheck | TokenFailure> {
   let res: Response;
   try {
     res = await ghFetch({ token }, "https://api.github.com/user");
   } catch (e) {
-    return `Couldn't reach GitHub: ${e instanceof Error ? e.message : e}`;
+    return { rejected: false, reason: `Couldn't reach GitHub: ${e instanceof Error ? e.message : e}` };
   }
   if (res.status === 401) {
-    return "GitHub rejected this token. It may be expired or revoked, or it wasn't copied completely.";
+    return {
+      rejected: true,
+      reason: "GitHub rejected this token. It may be expired or revoked, or it wasn't copied completely.",
+    };
   }
-  if (!res.ok) return `GitHub returned HTTP ${res.status} for this token.`;
+  if (!res.ok) return { rejected: false, reason: `GitHub returned HTTP ${res.status} for this token.` };
   const body = (await res.json()) as { login?: string };
-  if (!body.login) return "GitHub didn't say which account this token belongs to.";
-  // Format: "2026-12-30 07:00:00 UTC"
-  const exp = res.headers.get("github-authentication-token-expiration");
-  const expiresAt = exp ? new Date(exp.replace(" UTC", "Z").replace(" ", "T")) : null;
-  return {
-    login: body.login,
-    expiresAt: expiresAt && !Number.isNaN(expiresAt.getTime()) ? expiresAt : null,
-    fineGrained: token.startsWith("github_pat_"),
-  };
+  if (!body.login) return { rejected: false, reason: "GitHub didn't say which account this token belongs to." };
+  const expiresAt = parseExpiry(res.headers.get("github-authentication-token-expiration"));
+  return { login: body.login, expiresAt, fineGrained: token.startsWith("github_pat_") };
 }
 
 /** How many private repos of `owner` the token can see, or a reason it can't. */
@@ -170,15 +187,15 @@ async function createToken(owner: Owner, days: number, login: string | null): Pr
         owner.kind === "self"
           ? "Paste the token here (hidden):"
           : `Paste the token for ${owner.name} here (hidden), or press Enter to skip it:`,
-      validate: (v) => (owner.kind === "self" && !v ? "Required." : undefined),
+      validate: (v) => (owner.kind === "self" && !v?.trim() ? "Required." : undefined),
     });
     if (p.isCancel(answer)) bail();
     const token = (answer ?? "").trim();
     if (!token) return null;
 
     const check = await inspectToken(token);
-    if (typeof check === "string") {
-      p.log.error(check);
+    if ("reason" in check) {
+      p.log.error(check.reason);
       continue;
     }
     if (!check.fineGrained) {
@@ -195,13 +212,25 @@ async function createToken(owner: Owner, days: number, login: string | null): Pr
   }
 }
 
-/** Revalidates saved tokens and drops the ones GitHub no longer accepts. */
+/**
+ * Revalidates saved tokens and drops the ones GitHub rejects. Any other
+ * failure stops the run without touching the saved set, so a network blip
+ * can never delete a working token.
+ */
 async function reviveSaved(saved: SavedToken[], login: string): Promise<OwnerToken[]> {
   const out: OwnerToken[] = [];
   for (const s of saved) {
     const owner: Owner = { kind: s.kind, name: s.owner };
+    if (!s.token) {
+      p.log.warn(`The saved token for ${ownerLabel(owner)} couldn't be read from ${keychainName()}. You'll make a new one.`);
+      continue;
+    }
     const check = await inspectToken(s.token);
-    if (typeof check === "string" || check.login.toLowerCase() !== login.toLowerCase()) {
+    if ("reason" in check && !check.rejected) {
+      p.log.error(`Couldn't check the saved token for ${ownerLabel(owner)}: ${check.reason}\nNothing was changed. Try again in a moment.`);
+      process.exit(1);
+    }
+    if ("reason" in check || check.login.toLowerCase() !== login.toLowerCase()) {
       p.log.warn(`The saved token for ${ownerLabel(owner)} no longer works (expired or revoked). You'll make a new one.`);
       continue;
     }
@@ -238,7 +267,8 @@ async function askOrgs(tokens: OwnerToken[], days: number, login: string): Promi
 
 export async function runFineGrainedSetup(userHint: string | undefined): Promise<FineGrainedSetup> {
   p.note(
-    "Fine-grained tokens are read-only, and each one covers a single owner.\n" +
+    "Each fine-grained token covers a single owner. gcchart pre-fills read-only\n" +
+      "permissions; check them on GitHub's page before you generate the token.\n" +
       "gcchart counts:\n" +
       "  • public activity everywhere\n" +
       "  • private repos owned by you, or by organizations you add\n" +
@@ -263,12 +293,22 @@ export async function runFineGrainedSetup(userHint: string | undefined): Promise
     });
     if (p.isCancel(choice)) bail();
     if (choice === "forget") {
-      await forgetSavedTokens();
-      p.log.info(`Deleted the saved tokens from ${keychainName()}. To revoke them on GitHub too: ${TOKENS_PAGE}`);
+      try {
+        await forgetSavedTokens();
+        p.log.info(`Deleted the saved tokens from ${keychainName()}. To revoke them on GitHub too: ${TOKENS_PAGE}`);
+      } catch (e) {
+        p.log.error(
+          `Couldn't delete the saved tokens: ${e instanceof Error ? e.message : e}\n` +
+            `Remove the "gcchart" items from ${keychainName()} yourself, and revoke the tokens at ${TOKENS_PAGE}`,
+        );
+        process.exit(1);
+      }
     } else {
       const tokens = await reviveSaved(saved.tokens, saved.login);
       const lostSelf = !tokens.some((t) => t.owner.kind === "self");
-      const lostOrg = tokens.length + (lostSelf ? 1 : 0) < saved.tokens.length;
+      const lostOrg = saved.tokens.some(
+        (s) => s.kind === "org" && !tokens.some((t) => t.owner.kind === "org" && t.owner.name === s.owner),
+      );
       if (choice === "use" && !lostSelf && !lostOrg) return { login: saved.login, tokens };
       const days = await askDays();
       if (lostSelf) {
